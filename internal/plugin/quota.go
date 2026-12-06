@@ -27,10 +27,19 @@ func (m *Manager) FetchQuota(ctx context.Context, req pluginapi.QuotaFetchReques
 	if key == "" {
 		return empty, fmt.Errorf("quota credential has no API key")
 	}
+	return m.fetchQuotaUpstream(ctx, m.bridge, key)
+}
+
+// fetchQuotaUpstream issues the /usage request for one selected credential key
+// and normalizes the percent-window readings. The bridge is passed in so
+// request-scoped callers (quota provider) can route host callbacks through
+// their own RPC context.
+func (m *Manager) fetchQuotaUpstream(ctx context.Context, bridge *HostBridge, key string) (pluginapi.QuotaFetchResponse, error) {
+	empty := pluginapi.QuotaFetchResponse{}
 	m.mu.RLock()
 	baseURL, timeout := m.cfg.BaseURL, m.cfg.RequestTimeout
 	m.mu.RUnlock()
-	if m.bridge == nil {
+	if bridge == nil {
 		return empty, fmt.Errorf("quota bridge unavailable")
 	}
 	if timeout <= 0 || timeout > 20*time.Second {
@@ -38,7 +47,7 @@ func (m *Manager) FetchQuota(ctx context.Context, req pluginapi.QuotaFetchReques
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	resp, err := m.bridge.Do(ctx, pluginapi.HTTPRequest{Method: http.MethodGet, URL: strings.TrimRight(baseURL, "/") + "/usage", Headers: http.Header{"Authorization": {"Bearer " + key}, "Accept": {"application/json"}}})
+	resp, err := bridge.Do(ctx, pluginapi.HTTPRequest{Method: http.MethodGet, URL: strings.TrimRight(baseURL, "/") + "/usage", Headers: http.Header{"Authorization": {"Bearer " + key}, "Accept": {"application/json"}}})
 	if err != nil || resp.StatusCode != http.StatusOK {
 		return empty, fmt.Errorf("quota upstream request failed")
 	}

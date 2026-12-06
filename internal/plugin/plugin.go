@@ -133,13 +133,20 @@ func (m *Manager) HandleCall(method string, request []byte) (resp []byte, err er
 	case pluginabi.MethodQuotaIdentifier:
 		return okEnvelope(map[string]string{"identifier": ProviderID}), nil
 	case pluginabi.MethodQuotaDescribe:
-		return okEnvelope(pluginapi.QuotaDescribeResponse{SupportedProviders: []string{ProviderID}, DisplayName: "OpenCode Go"}), nil
+		resp, err := newQuotaProvider(m, "").DescribeQuota(context.Background(), pluginapi.QuotaDescribeRequest{})
+		if err != nil {
+			return ErrEnvelope("quota_failure", err.Error()), nil
+		}
+		return okEnvelope(resp), nil
 	case pluginabi.MethodQuotaFetch:
-		var req pluginapi.QuotaFetchRequest
+		var req struct {
+			pluginapi.QuotaFetchRequest
+			HostCallbackID string `json:"host_callback_id,omitempty"`
+		}
 		if json.Unmarshal(request, &req) != nil {
 			return ErrEnvelope("invalid_request", "malformed quota request"), nil
 		}
-		result, err := m.FetchQuota(context.Background(), req)
+		result, err := newQuotaProvider(m, req.HostCallbackID).FetchQuota(context.Background(), req.QuotaFetchRequest)
 		if err != nil {
 			return ErrEnvelope("quota_failure", err.Error()), nil
 		}
