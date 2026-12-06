@@ -59,6 +59,24 @@ type Config struct {
 	AllowHTTP        bool
 	RequestTimeout   time.Duration
 	MaxResponseBytes int64
+	Predictor        Predictor
+}
+
+// Predictor configures the usage prediction sampler (design: ported donor
+// §7): periodic percent-window sampling into a local time-series store,
+// from which the prediction page reads — never the upstream API directly.
+type Predictor struct {
+	Enabled         bool
+	Persistence     bool
+	SampleInterval  time.Duration
+	BudgetPerMinute int
+	History         time.Duration
+	Horizon         time.Duration
+	DataDir         string // "" = auto-resolve; "off" = memory-only; else explicit path
+	// PeerPlugins pins the sibling plugin IDs whose /prediction endpoints
+	// the page may aggregate (donor P3b). Empty ⇒ page-side auto-discovery
+	// via the management plugin list.
+	PeerPlugins []string
 }
 
 // rawConfig mirrors the YAML shape; pointer fields distinguish "unset"
@@ -75,6 +93,18 @@ type rawConfig struct {
 	AllowHTTP        bool                     `yaml:"allow-http"`
 	RequestTimeout   *string                  `yaml:"request-timeout"`
 	MaxResponseBytes *int64                   `yaml:"max-response-bytes"`
+	Predictor        rawPredictor             `yaml:"predictor"`
+}
+
+type rawPredictor struct {
+	Enabled         *bool    `yaml:"enabled"`
+	Persistence     *bool    `yaml:"persistence"`
+	SampleInterval  *string  `yaml:"sample-interval"`
+	BudgetPerMinute *int     `yaml:"budget-per-minute"`
+	History         *string  `yaml:"history"`
+	Horizon         *string  `yaml:"horizon"`
+	DataDir         *string  `yaml:"data-dir"`
+	PeerPlugins     []string `yaml:"peer-plugins"`
 }
 
 type rawPrefix struct {
@@ -150,6 +180,11 @@ func Load(yamlBytes []byte) (Config, error) {
 		RequestTimeout:   requestTimeout,
 		MaxResponseBytes: orDefault(raw.MaxResponseBytes, DefaultMaxResponseBytes),
 	}
+	predictorCfg, err := loadPredictor(&raw.Predictor)
+	if err != nil {
+		return Config{}, err
+	}
+	c.Predictor = predictorCfg
 	if raw.CatalogURL != nil {
 		// Mirror the derived-default trim so an explicit trailing-slash
 		// catalog-url cannot double up separators downstream.
@@ -171,7 +206,100 @@ func PublicID(c Config, upstreamID string) string {
 	return upstreamID
 }
 
+// DefaultPredictorSampleInterval / BudgetPerMinute / History / Horizon are
+// the donor §7 defaults, ported as-is.
+const (
+	DefaultPredictorSampleInterval = 10 * time.Minute
+	DefaultPredictorBudget         = 8 // upstream calls per minute, global
+	DefaultPredictorHistory        = 7 * 24 * time.Hour
+	DefaultPredictorHorizon        = 48 * time.Hour
+	PredictorDataDirOff            = "off" // explicit memory-only marker
+	// DefaultPredictorDataDirSuffix is per-provider namespaced under the CPA
+	// host convention so a co-hosted commandcode plugin never shares the
+	// sample file (user-decided deviation from the donor's shared suffix).
+	DefaultPredictorDataDirSuffix = ".cli-proxy-api/usage-predictor/opencode-go"
+)
+
+// loadPredictor applies the predictor block defaults (donor §7: enabled +
+// persistence default on; malformed cadence values fail Load so the host
+// surfaces the invalid config instead of silently mistuning the sampler).
+func loadPredictor(raw *rawPredictor) (Predictor, error) {
+	sampleInterval, err := parseDuration("predictor.sample-interval", raw.SampleInterval, DefaultPredictorSampleInterval)
+	if err != nil {
+		return Predictor{}, err
+	}
+	history, err := parseDuration("predictor.history", raw.History, DefaultPredictorHistory)
+	if err != nil {
+		return Predictor{}, err
+	}
+	horizon, err := parseDuration("predictor.horizon", raw.Horizon, DefaultPredictorHorizon)
+	if err != nil {
+		return Predictor{}, err
+	}
+	p := Predictor{
+		Enabled:         orDefault(raw.Enabled, true),
+		Persistence:     orDefault(raw.Persistence, true),
+		SampleInterval:  sampleInterval,
+		BudgetPerMinute: orDefault(raw.BudgetPerMinute, DefaultPredictorBudget),
+		History:         history,
+		Horizon:         horizon,
+	}
+	if raw.DataDir != nil {
+		p.DataDir = strings.TrimSpace(*raw.DataDir)
+	}
+	if raw.PeerPlugins != nil {
+		p.PeerPlugins = normalizePeerPlugins(raw.PeerPlugins)
+	}
+	return p, nil
+}
+
+// normalizePeerPlugins trims, drops empties and dedupes the explicit
+// sibling list, preserving first-seen order (donor P3b).
+func normalizePeerPlugins(in []string) []string {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, id := range in {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// validatePredictor bounds the sampler cadence; a disabled engine skips the
+// checks entirely (donor parity).
+func validatePredictor(p Predictor) error {
+	if !p.Enabled {
+		return nil
+	}
+	if p.SampleInterval < 2*time.Minute {
+		return fmt.Errorf("predictor.sample-interval: must be at least 2m")
+	}
+	if p.BudgetPerMinute < 1 || p.BudgetPerMinute > 10 {
+		return fmt.Errorf("predictor.budget-per-minute: must be 1..10 (upstream allows 10/min per user)")
+	}
+	if p.History < 24*time.Hour {
+		return fmt.Errorf("predictor.history: must be at least 24h")
+	}
+	if p.Horizon < time.Hour {
+		return fmt.Errorf("predictor.horizon: must be at least 1h")
+	}
+	if p.Horizon > p.History {
+		return fmt.Errorf("predictor.horizon: must not exceed predictor.history")
+	}
+	return nil
+}
+
 func (c Config) validate() error {
+	if err := validatePredictor(c.Predictor); err != nil {
+		return err
+	}
 	if err := validateURL("base-url", c.BaseURL, c.AllowHTTP); err != nil {
 		return err
 	}

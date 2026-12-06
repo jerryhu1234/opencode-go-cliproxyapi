@@ -336,3 +336,93 @@ func TestValidateURLRejectsQueryFragmentUserinfo(t *testing.T) {
 		})
 	}
 }
+
+func predictorFixture(yamlText string) string {
+	return "base-url: https://api.test\napi-keys:\n  - value: k1\n" + yamlText
+}
+
+func TestLoadPredictorSection(t *testing.T) {
+	c, err := Load([]byte(predictorFixture(`predictor:
+  enabled: false
+  persistence: false
+  sample-interval: 15m
+  budget-per-minute: 5
+  history: 96h
+  horizon: 24h
+  data-dir: /tmp/pred
+  peer-plugins:
+    - other-plugin
+    - other-plugin
+    - "  "
+`)))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	p := c.Predictor
+	if p.Enabled || p.Persistence {
+		t.Fatalf("enabled/persistence = %v/%v", p.Enabled, p.Persistence)
+	}
+	if p.SampleInterval != 15*time.Minute || p.BudgetPerMinute != 5 || p.History != 96*time.Hour || p.Horizon != 24*time.Hour {
+		t.Fatalf("cadence = %+v", p)
+	}
+	if p.DataDir != "/tmp/pred" {
+		t.Fatalf("data-dir = %q", p.DataDir)
+	}
+	if len(p.PeerPlugins) != 1 || p.PeerPlugins[0] != "other-plugin" {
+		t.Fatalf("peers = %v", p.PeerPlugins)
+	}
+}
+
+func TestLoadPredictorDefaults(t *testing.T) {
+	c, err := Load([]byte(predictorFixture("")))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	p := c.Predictor
+	// Donor §7 semantics: the sampler is enabled and persistent by default
+	// (absent section applies the defaults, not a disabled engine).
+	if !p.Enabled || !p.Persistence {
+		t.Fatalf("enabled/persistence = %v/%v, want donor defaults on", p.Enabled, p.Persistence)
+	}
+	if p.SampleInterval != DefaultPredictorSampleInterval || p.BudgetPerMinute != DefaultPredictorBudget ||
+		p.History != DefaultPredictorHistory || p.Horizon != DefaultPredictorHorizon {
+		t.Fatalf("cadence = %+v", p)
+	}
+	if p.DataDir != "" || p.PeerPlugins != nil {
+		t.Fatalf("data-dir/peers = %q/%v", p.DataDir, p.PeerPlugins)
+	}
+}
+
+func TestLoadPredictorDataDirOff(t *testing.T) {
+	c, err := Load([]byte(predictorFixture("predictor:\n  data-dir: off\n")))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c.Predictor.DataDir != PredictorDataDirOff {
+		t.Fatalf("data-dir = %q, want the off marker", c.Predictor.DataDir)
+	}
+}
+
+func TestLoadPredictorValidation(t *testing.T) {
+	cases := []struct{ name, block, want string }{
+		{"interval below floor", "predictor:\n  sample-interval: 1m\n", "sample-interval"},
+		{"budget over cap", "predictor:\n  budget-per-minute: 11\n", "budget-per-minute"},
+		{"horizon over history", "predictor:\n  horizon: 200h\n", "horizon"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load([]byte(predictorFixture(tc.block)))
+			requireErrContains(t, err, tc.want)
+		})
+	}
+	// Disabled engines skip cadence validation (donor parity).
+	if _, err := Load([]byte(predictorFixture("predictor:\n  enabled: false\n  sample-interval: 1m\n  budget-per-minute: 99\n"))); err != nil {
+		t.Fatalf("disabled engine must skip validation: %v", err)
+	}
+}
+
+func TestDefaultPredictorDataDirSuffixIsProviderNamespaced(t *testing.T) {
+	if DefaultPredictorDataDirSuffix != ".cli-proxy-api/usage-predictor/opencode-go" {
+		t.Fatalf("suffix = %q", DefaultPredictorDataDirSuffix)
+	}
+}
