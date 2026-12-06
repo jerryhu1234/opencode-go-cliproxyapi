@@ -300,3 +300,26 @@ func TestPredictorPeersDecorated(t *testing.T) {
 		t.Fatalf("peers = %+v, want only the deduped, self-excluded sibling", got.Peers)
 	}
 }
+
+// TestPredictorManagementResource pins the page resource: served as HTML,
+// retargeted endpoint strings, and no donor residue.
+func TestPredictorManagementResource(t *testing.T) {
+	m := NewManager(nil)
+	resp := managementHandle(t, m, http.MethodGet, "/v0/resource/plugins/"+pluginName+"/prediction", nil)
+	if resp.StatusCode != 0 || len(resp.Body) == 0 {
+		t.Fatalf("status = %d, body = %d bytes", resp.StatusCode, len(resp.Body))
+	}
+	if ct := resp.Headers.Get("Content-Type"); !strings.Contains(ct, "text/html") {
+		t.Fatalf("content type = %q", ct)
+	}
+	body := string(resp.Body)
+	if !strings.Contains(body, "/v0/management/plugins/"+pluginName+"/prediction") {
+		t.Fatal("page does not target the receiver's data endpoint")
+	}
+	if !strings.Contains(body, "by_type") {
+		t.Fatal("page does not consume the by_type fleet payload")
+	}
+	if strings.Contains(strings.ToLower(body), "commandcode") {
+		t.Fatal("donor residue in the prediction page")
+	}
+}
