@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -1799,5 +1800,120 @@ func TestExecutorResponsesToolsRoundTripStream(t *testing.T) {
 	}
 	if strings.Contains(s, "subagents__spawn_agent") {
 		t.Fatalf("stream wire name leaked downstream:\n%s", s)
+	}
+}
+
+// TestExecuteNonStreamCarriesUpstreamRetryAfter pins the envelope retry hint:
+// the pluginabi wire contract has RetryAfterSeconds (older hosts silently
+// ignore it), and the host's conductor uses it to time the credential
+// cooldown — a 429 with "Retry-After: 30" must surface as
+// retry_after_seconds=30 instead of being re-treated as the default burn.
+func TestExecuteNonStreamCarriesUpstreamRetryAfter(t *testing.T) {
+	f := &fakeCaller{responder: func(method string, payload []byte) ([]byte, error) {
+		if method == pluginabi.MethodHostHTTPDo {
+			var wire map[string]any
+			_ = json.Unmarshal(payload, &wire)
+			if url, _ := wire["url"].(string); strings.HasSuffix(url, "/chat/completions") {
+				return hostOK(pluginapi.HTTPResponse{
+					StatusCode: http.StatusTooManyRequests,
+					Headers:    http.Header{"Retry-After": []string{"30"}},
+					Body:       []byte(`{"error":{"message":"rate limited"}}`),
+				}), nil
+			}
+			return hostOK(pluginapi.HTTPResponse{
+				StatusCode: http.StatusOK,
+				Headers:    http.Header{"Content-Type": []string{"application/json"}},
+				Body:       []byte(testCatalogJSON),
+			}), nil
+		}
+		return hostOK(map[string]any{}), nil
+	}}
+	m := NewManager(NewHostBridge(f.call))
+	t.Cleanup(func() { _, _ = m.HandleCall("plugin.shutdown", nil) })
+	if _, err := m.HandleCall("plugin.register", lifecycleRequestBody(testValidYAML)); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	env := mustExecute(t, m, "opencode-go/glm-5.3", "openai", []byte(ccRequestBody))
+	if env.OK || env.Error == nil {
+		t.Fatalf("want error envelope, got %+v", env)
+	}
+	if env.Error.Code != "rate_limit" || env.Error.HTTPStatus != http.StatusTooManyRequests {
+		t.Fatalf("classification = %+v", env.Error)
+	}
+	if env.Error.RetryAfterSeconds != 30 {
+		t.Fatalf("retry_after_seconds = %d, want 30 parsed from the upstream Retry-After header", env.Error.RetryAfterSeconds)
+	}
+}
+
+// TestExecuteNonStreamCarriesBodyResetHint extends the retry-hint chain to
+// plan windows: their 429 carries no Retry-After header, only a body message
+// "Your limit resets at <ISO timestamp>". The hint is derived from that
+// timestamp (floored to positive ints, hour-capped like the header form so a
+// buggy upstream cannot pin a credential): a long window saturates the cap, a
+// short window carries its own seconds, and a header, when present, still
+// wins.
+func TestExecuteNonStreamCarriesBodyResetHint(t *testing.T) {
+	tests := []struct {
+		name      string
+		resetIn   time.Duration
+		want      int
+		tolerance int
+	}{
+		{"long window saturates the hour cap", 48 * time.Hour, 3600, 0},
+		{"short window carries its own seconds", 20 * time.Minute, 1200, 90},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			resetAt := time.Now().UTC().Add(tc.resetIn).Format("2006-01-02T15:04:05.000Z07:00")
+			body := fmt.Sprintf(`{"error":{"message":"You've reached your weekly usage limit for your plan. Your limit resets at %s. Please wait for the window to reset or upgrade your plan to continue.","type":"AI_APICallError"}}`, resetAt)
+			f := &fakeCaller{responder: func(method string, payload []byte) ([]byte, error) {
+				if method == pluginabi.MethodHostHTTPDo {
+					var wire map[string]any
+					_ = json.Unmarshal(payload, &wire)
+					if url, _ := wire["url"].(string); strings.HasSuffix(url, "/chat/completions") {
+						return hostOK(pluginapi.HTTPResponse{
+							StatusCode: http.StatusTooManyRequests,
+							Body:       []byte(body),
+						}), nil
+					}
+					return hostOK(pluginapi.HTTPResponse{
+						StatusCode: http.StatusOK,
+						Headers:    http.Header{"Content-Type": []string{"application/json"}},
+						Body:       []byte(testCatalogJSON),
+					}), nil
+				}
+				return hostOK(map[string]any{}), nil
+			}}
+			m := NewManager(NewHostBridge(f.call))
+			t.Cleanup(func() { _, _ = m.HandleCall("plugin.shutdown", nil) })
+			if _, err := m.HandleCall("plugin.register", lifecycleRequestBody(testValidYAML)); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			env := mustExecute(t, m, "opencode-go/glm-5.3", "openai", []byte(ccRequestBody))
+			if env.OK || env.Error == nil {
+				t.Fatalf("want error envelope, got %+v", env)
+			}
+			got := env.Error.RetryAfterSeconds
+			if got < tc.want-tc.tolerance || got > tc.want+tc.tolerance {
+				t.Fatalf("retry_after_seconds = %d, want %d (±%d)", got, tc.want, tc.tolerance)
+			}
+		})
+	}
+}
+
+// TestRetryAfterFromMessage pins the message-derived hint extraction: no
+// match, an already-passed instant, and an undecodable timestamp all yield 0.
+func TestRetryAfterFromMessage(t *testing.T) {
+	if got := retryAfterFromMessage("no instant here"); got != 0 {
+		t.Fatalf("no-match = %d, want 0", got)
+	}
+	if got := retryAfterFromMessage("limit resets at 2020-01-01T00:00:00Z"); got != 0 {
+		t.Fatalf("past instant = %d, want 0", got)
+	}
+	if got := retryAfterFromMessage("resets 2026-99-99T99:99:99Z"); got != 0 {
+		t.Fatalf("undecodable = %d, want 0", got)
+	}
+	if got := retryAfterFromMessage("limit RESETS at "+time.Now().UTC().Add(5*time.Minute).Format(time.RFC3339Nano)); got < 280 || got > 300 {
+		t.Fatalf("future instant = %d, want ~300", got)
 	}
 }
