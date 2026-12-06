@@ -19,6 +19,7 @@ import (
 	"opencode-go-cliproxyapi/internal/catalog"
 	"opencode-go-cliproxyapi/internal/config"
 	"opencode-go-cliproxyapi/internal/errclass"
+	"opencode-go-cliproxyapi/internal/predictor"
 )
 
 // ProviderID is the single provider key served by this plugin (FR-001).
@@ -57,6 +58,10 @@ type Manager struct {
 	// when no loop is running.
 	stop chan struct{}
 	done chan struct{}
+
+	// pred is the active usage-prediction engine; nil when disabled or
+	// stopped. Guarded by mu.
+	pred *predictor.Engine
 }
 
 // NewManager returns a dispatcher whose outbound traffic flows through bridge.
@@ -347,6 +352,22 @@ func (m *Manager) handleLifecycle(request []byte) ([]byte, error) {
 	m.mu.Unlock()
 
 	m.startRefreshLoop(cfg, mgr, interval, stop, done)
+
+	// Usage predictor (ported donor §7): the engine swaps for the new
+	// config here — after the refresh loop settles so their starts
+	// interleave cleanly. The retired engine stops with a bounded join; its
+	// final flush runs once its loops have exited, before the swap returns.
+	// A FRESH context: the lifecycle ctx spent its budget on materialization
+	// and the refresh, and the engine's goroutines build their own contexts
+	// in Start.
+	pred := m.buildPredictor(context.Background(), cfg)
+	if old := m.swapPredictor(pred); old != nil {
+		old.Stop()
+		old.WaitStopped(predictorStopTimeout)
+	}
+	if pred != nil {
+		pred.Start()
+	}
 	return registrationEnvelope(), nil
 }
 
@@ -469,6 +490,11 @@ func (m *Manager) handleShutdown() ([]byte, error) {
 	if oldDone != nil {
 		<-oldDone
 	}
+	// Stop the predictor BEFORE the bridge drain: its fetch goroutines ride
+	// host-callback in-flight accounting, so the bounded join must elapse
+	// (or time out) before WaitForInFlight — otherwise the drain would wait
+	// on engine traffic the stop is about to cancel.
+	m.stopPredictor()
 	if m.bridge != nil && !m.bridge.WaitForInFlight(shutdownDrainTimeout) {
 		// Non-Windows unload during this residual window can crash the
 		// host; the warn makes the stall visible without blocking forever.
