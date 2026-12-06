@@ -84,6 +84,7 @@ plugins:
       api-keys:
         - value: "sk-opencode-key-1"
           name: "Personal"      # optional account label
+          monthly-cap-usd: 40   # optional: per-key USD display basis (overrides predictor.monthly-cap-usd)
         - value: "sk-opencode-key-2"
         - value: "${OPENCODE_GO_API_KEY}"
 
@@ -189,9 +190,14 @@ confidence, risk) per credential plus a fleet summary.
   `{"refresh":true,"key_id":"..."}` queues one in-budget re-sample). Page and
   API reads never touch the upstream — sampling is the only traffic path,
   bounded by the call budget.
-- The upstream reports no billing surface, so USD fleet aggregates (total
-  remaining dollars, fleet dollar curve, deadline dollar card) stay empty;
-  per-account window predictions and first-depletion tracking remain live.
+- The upstream meters usage by request weight, not dollars, so USD fleet
+  aggregates default to empty. Setting a monthly credit basis turns them on:
+  `predictor.monthly-cap-usd: 40` applies to every account (Go Plus), and an
+  api-keys entry can override it (e.g. `monthly-cap-usd: 10` for a Go plan).
+  The monthly percent window then synthesizes an Included USD window
+  (`remaining% × cap`), powering the fleet total, projection curve, and
+  deadline card — a display convention, not a billing figure (the $40/40
+  budget drains through the 5h/weekly/monthly windows together).
 - Persistence default is per-provider namespaced:
   `~/.cli-proxy-api/usage-predictor/opencode-go/usage-samples.ndjson`.
 
@@ -205,6 +211,8 @@ predictor:
   history: 168h            # >= 24h
   horizon: 48h             # >= 1h, must not exceed history
   data-dir: off            # off = memory-only; unset = auto path above
+  monthly-cap-usd: 0       # per-account monthly credit basis for USD display
+                           # (e.g. 40 = Go Plus); 0 = USD aggregates stay empty
   peer-plugins: []         # sibling plugin ids the page may aggregate
 ```
 

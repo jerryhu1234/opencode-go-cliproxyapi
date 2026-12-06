@@ -426,3 +426,33 @@ func TestDefaultPredictorDataDirSuffixIsProviderNamespaced(t *testing.T) {
 		t.Fatalf("suffix = %q", DefaultPredictorDataDirSuffix)
 	}
 }
+
+func TestLoadPredictorMonthlyCap(t *testing.T) {
+	c, err := Load([]byte(predictorFixture("predictor:\n  monthly-cap-usd: 40\n")))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c.Predictor.MonthlyCapUSD != 40 {
+		t.Fatalf("monthly-cap-usd = %v, want 40", c.Predictor.MonthlyCapUSD)
+	}
+	// Default off (0): no synthesis without an explicit basis.
+	if c, err := Load([]byte(predictorFixture(""))); err != nil || c.Predictor.MonthlyCapUSD != 0 {
+		t.Fatalf("default = %v/%v, want 0/nil", c.Predictor.MonthlyCapUSD, err)
+	}
+	if _, err := Load([]byte(predictorFixture("predictor:\n  monthly-cap-usd: -1\n"))); err == nil {
+		t.Fatal("negative cap must fail validation")
+	}
+}
+
+func TestLoadPerKeyMonthlyCap(t *testing.T) {
+	c, err := Load([]byte("base-url: https://api.test\napi-keys:\n  - value: k1\n    name: Personal\n    monthly-cap-usd: 10\n  - value: k2\n"))
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if c.APIKeys[0].MonthlyCapUSD != 10 || c.APIKeys[1].MonthlyCapUSD != 0 {
+		t.Fatalf("per-key caps = %v/%v, want 10/0", c.APIKeys[0].MonthlyCapUSD, c.APIKeys[1].MonthlyCapUSD)
+	}
+	if _, err := Load([]byte("base-url: https://api.test\napi-keys:\n  - value: k1\n    monthly-cap-usd: -5\n")); err == nil {
+		t.Fatal("negative per-key cap must fail validation")
+	}
+}

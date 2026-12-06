@@ -95,6 +95,13 @@ func (m *Manager) fetchPredictorSnapshot(ctx context.Context, key string) (predi
 	}
 	m.mu.RLock()
 	baseURL, timeout := m.cfg.BaseURL, m.cfg.RequestTimeout
+	monthlyCap := m.cfg.Predictor.MonthlyCapUSD
+	for _, k := range m.cfg.APIKeys {
+		if k.Value == key && k.MonthlyCapUSD > 0 {
+			monthlyCap = k.MonthlyCapUSD
+			break
+		}
+	}
 	m.mu.RUnlock()
 	if timeout <= 0 || timeout > 20*time.Second {
 		timeout = 20 * time.Second
@@ -121,12 +128,22 @@ func (m *Manager) fetchPredictorSnapshot(ctx context.Context, key string) (predi
 	if resp.StatusCode != http.StatusOK {
 		return predictor.AccountSnapshot{}, fmt.Errorf("account request rejected (%d)", resp.StatusCode)
 	}
-	return usageToSnapshot(key, time.Now().UTC(), resp.Body)
+	return usageToSnapshot(key, time.Now().UTC(), resp.Body, monthlyCap)
 }
 
 // usageToSnapshot maps the /usage body into an AccountSnapshot, keyed by
 // digest identity; undecodable or non-JSON bodies fail redacted.
-func usageToSnapshot(key string, at time.Time, body []byte) (predictor.AccountSnapshot, error) {
+//
+// When a monthly cap resolves (>0), the monthly percent window synthesizes
+// an Included USD window (Remaining = remaining% × cap): OpenCode Go meters
+// usage by request weight across the 5h/weekly/monthly windows against one
+// monthly budget, so remaining% × budget is the account's remaining monthly
+// allowance in display dollars. The cap is per-key monthly-cap-usd when the
+// config entry sets one, else the predictor global monthly-cap-usd; 0 means
+// no synthesis (display stays pct-only). This activates the engine's
+// donor-parity USD fleet aggregates; the pct windows still gate. Absent
+// monthly → no synthesis (absent beats fabricated).
+func usageToSnapshot(key string, at time.Time, body []byte, monthlyCapUSD float64) (predictor.AccountSnapshot, error) {
 	id, label := quotaIdentity(key)
 	snap := predictor.AccountSnapshot{KeyID: id, Label: label, At: at, PurchasedUSD: -1}
 	var decoded struct {
@@ -138,6 +155,13 @@ func usageToSnapshot(key string, at time.Time, body []byte) (predictor.AccountSn
 	snap.Rolling = pctWindowFromUsage(decoded.Usage["rolling"])
 	snap.Weekly = pctWindowFromUsage(decoded.Usage["weekly"])
 	snap.Monthly = pctWindowFromUsage(decoded.Usage["monthly"])
+	if monthlyCapUSD > 0 && snap.Monthly != nil {
+		snap.Included = &predictor.USDWindow{
+			Remaining: snap.Monthly.RemainingPercent / 100 * monthlyCapUSD,
+			Cap:       monthlyCapUSD,
+			ResetsAt:  snap.Monthly.ResetsAt,
+		}
+	}
 	return snap, nil
 }
 

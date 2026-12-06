@@ -161,3 +161,91 @@ func TestPredictorDataDirResolution(t *testing.T) {
 		t.Fatalf("auto = %q", auto)
 	}
 }
+
+// TestFetchPredictorSnapshotSynthesizesIncluded pins the fleet-USD bridge:
+// with a configured monthly cap, the monthly percent window synthesizes an
+// Included USD window (remaining% × cap) so the engine's donor-parity USD
+// fleet aggregates come alive; without the cap or without the monthly
+// window, Included stays absent (absent beats fabricated).
+func TestFetchPredictorSnapshotSynthesizesIncluded(t *testing.T) {
+	body := `{"usage":{"monthly":{"status":"ok","percent":50,"resetsAt":"2026-12-01T00:00:00Z"},"rolling":{"percent":10}}}`
+	m := adapterManager(t, usageResponder(body, http.StatusOK, nil))
+	m.mu.Lock()
+	m.cfg.Predictor.MonthlyCapUSD = 40
+	m.mu.Unlock()
+	snap, err := m.fetchPredictorSnapshot(context.Background(), testKey)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap.Included == nil || snap.Included.Cap != 40 || snap.Included.Remaining != 20 {
+		t.Fatalf("included = %+v, want remaining 20 of cap 40", snap.Included)
+	}
+	wantReset, _ := time.Parse(time.RFC3339, "2026-12-01T00:00:00Z")
+	if !snap.Included.ResetsAt.Equal(wantReset) {
+		t.Fatalf("included reset = %v, want %v", snap.Included.ResetsAt, wantReset)
+	}
+
+	// No monthly window → no synthesis even with a cap.
+	m2 := adapterManager(t, usageResponder(`{"usage":{"rolling":{"percent":10}}}`, http.StatusOK, nil))
+	m2.mu.Lock()
+	m2.cfg.Predictor.MonthlyCapUSD = 40
+	m2.mu.Unlock()
+	snap2, err := m2.fetchPredictorSnapshot(context.Background(), testKey)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap2.Included != nil {
+		t.Fatalf("included = %+v, want absent (no monthly window)", snap2.Included)
+	}
+
+	// Default cap 0 → no synthesis (display stays pct-only).
+	m3 := adapterManager(t, usageResponder(body, http.StatusOK, nil))
+	snap3, err := m3.fetchPredictorSnapshot(context.Background(), testKey)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap3.Included != nil {
+		t.Fatalf("included = %+v, want absent (cap unset)", snap3.Included)
+	}
+}
+
+// TestFetchPredictorSnapshotPerKeyCap pins the cap precedence: an explicit
+// per-key monthly-cap-usd wins over the predictor global; keys without one
+// fall back to the global; keys with neither synthesize nothing.
+func TestFetchPredictorSnapshotPerKeyCap(t *testing.T) {
+	body := `{"usage":{"monthly":{"status":"ok","percent":25,"resetsAt":"2026-12-01T00:00:00Z"}}}`
+	m := adapterManager(t, usageResponder(body, http.StatusOK, nil))
+	m.mu.Lock()
+	m.cfg.Predictor.MonthlyCapUSD = 40
+	m.cfg.APIKeys = []config.APIKey{
+		{Value: testKey, MonthlyCapUSD: 10},
+		{Value: "k-two", MonthlyCapUSD: 0},
+	}
+	m.mu.Unlock()
+
+	snap, err := m.fetchPredictorSnapshot(context.Background(), testKey)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap.Included == nil || snap.Included.Cap != 10 || snap.Included.Remaining != 7.5 {
+		t.Fatalf("included = %+v, want remaining 7.5 of cap 10 (per-key override)", snap.Included)
+	}
+
+	other, err := m.fetchPredictorSnapshot(context.Background(), "k-two")
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if other.Included == nil || other.Included.Cap != 40 || other.Included.Remaining != 30 {
+		t.Fatalf("included = %+v, want remaining 30 of cap 40 (global fallback)", other.Included)
+	}
+
+	// A key absent from config has no per-key override, so it uses the
+	// global fallback too — the rule has no membership exceptions.
+	unknown, err := m.fetchPredictorSnapshot(context.Background(), "k-three")
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if unknown.Included == nil || unknown.Included.Cap != 40 || unknown.Included.Remaining != 30 {
+		t.Fatalf("included = %+v, want global fallback (cap 40, remaining 30)", unknown.Included)
+	}
+}

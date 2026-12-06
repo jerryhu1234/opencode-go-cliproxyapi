@@ -28,8 +28,9 @@ type ModelPrefix struct {
 }
 
 type APIKey struct {
-	Name  string
-	Value string
+	Name          string
+	Value         string
+	MonthlyCapUSD float64 // per-key monthly credit basis; 0 = use the predictor global
 }
 
 type Catalog struct {
@@ -77,6 +78,13 @@ type Predictor struct {
 	// the page may aggregate (donor P3b). Empty ⇒ page-side auto-discovery
 	// via the management plugin list.
 	PeerPlugins []string
+	// MonthlyCapUSD is the assumed per-account monthly credit basis used to
+	// synthesize an Included USD window from the monthly percent window, so
+	// the engine's donor-parity USD fleet aggregates (total remaining, fleet
+	// curve, deadline card) render instead of staying empty. OpenCode Go
+	// meters usage by request weight, not dollars, so this is a display
+	// convention (e.g. 40 for Go Plus), not a billing figure. 0 = off.
+	MonthlyCapUSD float64
 }
 
 // rawConfig mirrors the YAML shape; pointer fields distinguish "unset"
@@ -105,6 +113,7 @@ type rawPredictor struct {
 	Horizon         *string  `yaml:"horizon"`
 	DataDir         *string  `yaml:"data-dir"`
 	PeerPlugins     []string `yaml:"peer-plugins"`
+	MonthlyCapUSD   *float64 `yaml:"monthly-cap-usd"`
 }
 
 type rawPrefix struct {
@@ -113,8 +122,9 @@ type rawPrefix struct {
 }
 
 type rawKey struct {
-	Name  string `yaml:"name"`
-	Value string `yaml:"value"`
+	Name          string   `yaml:"name"`
+	Value         string   `yaml:"value"`
+	MonthlyCapUSD *float64 `yaml:"monthly-cap-usd"`
 }
 
 type rawCatalog struct {
@@ -146,7 +156,10 @@ func Load(yamlBytes []byte) (Config, error) {
 	}
 	keys := make([]APIKey, len(raw.APIKeys))
 	for i, k := range raw.APIKeys {
-		keys[i] = APIKey{Value: os.ExpandEnv(k.Value), Name: strings.TrimSpace(k.Name)}
+		keys[i] = APIKey{Value: os.ExpandEnv(k.Value), Name: strings.TrimSpace(k.Name), MonthlyCapUSD: orDefault(k.MonthlyCapUSD, 0)}
+		if keys[i].MonthlyCapUSD < 0 {
+			return Config{}, fmt.Errorf("api-keys[%d].monthly-cap-usd: must not be negative", i)
+		}
 	}
 	refreshInterval, err := parseDuration("catalog.refresh-interval", raw.Catalog.RefreshInterval, DefaultRefreshInterval)
 	if err != nil {
@@ -250,6 +263,7 @@ func loadPredictor(raw *rawPredictor) (Predictor, error) {
 	if raw.PeerPlugins != nil {
 		p.PeerPlugins = normalizePeerPlugins(raw.PeerPlugins)
 	}
+	p.MonthlyCapUSD = orDefault(raw.MonthlyCapUSD, 0)
 	return p, nil
 }
 
@@ -292,6 +306,9 @@ func validatePredictor(p Predictor) error {
 	}
 	if p.Horizon > p.History {
 		return fmt.Errorf("predictor.horizon: must not exceed predictor.history")
+	}
+	if p.MonthlyCapUSD < 0 {
+		return fmt.Errorf("predictor.monthly-cap-usd: must not be negative")
 	}
 	return nil
 }
