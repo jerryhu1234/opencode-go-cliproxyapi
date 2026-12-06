@@ -393,9 +393,8 @@ func (m *Manager) materializeAuthRecords(ctx context.Context, cfg config.Config)
 		}
 	}
 	for i, key := range cfg.APIKeys {
-		digest := sha256.Sum256([]byte(key.Value))
-		hash := hex.EncodeToString(digest[:])
-		id := "opencode-go-key-" + hash
+		hash := authKeyHash(key.Value)
+		id := authRecordIDFromHash(hash)
 		name := id + ".json"
 		if _, ok := existing[id]; ok {
 			continue

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -51,8 +52,9 @@ func TestQuotaManagementRegistrationPinsSurface(t *testing.T) {
 // config key with the derived identity and config label, and ZERO upstream
 // calls — the page drives refreshes itself.
 func TestQuotaManagementListIsCheap(t *testing.T) {
+	var upstreamCalls int32
 	f := &fakeCaller{responder: func(string, []byte) ([]byte, error) {
-		t.Fatal("card list must not make upstream calls")
+		atomic.AddInt32(&upstreamCalls, 1)
 		return nil, nil
 	}}
 	m := NewManager(NewHostBridge(f.call))
@@ -60,6 +62,9 @@ func TestQuotaManagementListIsCheap(t *testing.T) {
 	m.cfg = config.Config{BaseURL: "https://quota.test", APIKeys: []config.APIKey{{Value: "one", Name: "Personal"}, {Value: "two"}}}
 	m.mu.Unlock()
 	resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/quota-usage", []byte(`{}`))
+	if atomic.LoadInt32(&upstreamCalls) != 0 {
+		t.Fatalf("card list made %d upstream calls", atomic.LoadInt32(&upstreamCalls))
+	}
 	if resp.StatusCode != 0 && resp.StatusCode != http.StatusOK {
 		t.Fatalf("list status = %d", resp.StatusCode)
 	}

@@ -88,7 +88,7 @@ body { margin: 0; padding: 32px; color: var(--text-primary); background: var(--b
 </head>
 <body>
 <div class="quota-page">
-  <header class="quota-header"><div class="quota-header-row"><div><h1 class="quota-title">CommandCode Quota</h1><p class="quota-description">Usage for each configured credential. New accounts refresh automatically.</p></div><button id="refresh-all" class="quota-batch" type="button" disabled>Refresh all</button></div><p id="quota-summary" class="quota-summary" role="status" aria-live="polite">Loading credentials...</p></header>
+  <header class="quota-header"><div class="quota-header-row"><div><h1 class="quota-title">OpenCode Go Quota</h1><p class="quota-description">Usage for each configured credential. Cards refresh on demand.</p></div><button id="refresh-all" class="quota-batch" type="button" disabled>Refresh all</button></div><p id="quota-summary" class="quota-summary" role="status" aria-live="polite">Loading credentials...</p></header>
   <main id="app"><p class="quota-muted">Loading credentials...</p></main>
 </div>
 <script>
@@ -118,7 +118,7 @@ body { margin: 0; padding: 32px; color: var(--text-primary); background: var(--b
 (() => {
   const app = document.getElementById("app");
   const endpoint = "/v0/management/plugins/opencode-go-cliproxyapi/quota-usage";
-  const storageKey = "commandcode-go-cliproxyapi:quota";
+  const storageKey = "opencode-go-cliproxyapi:quota";
   const CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
   const values = new Map();
   const labels = new Map();
