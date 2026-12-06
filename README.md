@@ -31,7 +31,8 @@ This plugin exposes OpenCode Go as a single provider (`opencode-go`) backed by a
 - **Thinking & Reasoning Support**: Maps reasoning effort across supported client and upstream formats.
 - **Dynamic Catalog Discovery**: Fetches remote model catalogs with local fallback and custom route overrides.
 - **Multi-Key Auth Scheduling**: Pools multiple API keys with CLIProxyAPI's native scheduler for rotation, retries, and error cooldowns across all protocols.
-- **Native quotas**: Rolling, weekly, and monthly quotas use CLIProxyAPI's generic quota endpoints and the selected credential. The separate plugin page is removed.
+- **Native quotas**: Rolling, weekly, and monthly quotas use CLIProxyAPI's generic quota endpoints and the selected credential. A management page shows per-credential quota cards.
+- **Usage prediction**: A local sampler feeds a time-series store that projects per-window exhaustion; the management page reads only the local store.
 
 ## Requirements
 
@@ -172,3 +173,36 @@ its data route is `POST /v0/management/plugins/opencode-go-cliproxyapi/quota-usa
 (`{}` lists the cards cheaply, `{"key_id":"opencode-go-key-<hash>"}` refreshes
 one card). Card failures are shown as generic text; credentials never appear
 in the page or its errors.
+
+### Usage prediction
+
+Ported from commandcode-go-cliproxyapi: a background sampler observes each
+configured key's rolling / weekly / monthly percent windows (the same `/usage`
+call the quota page uses, cadence and budget below) into a local time-series
+store, and a prediction page projects per-window exhaustion (ETA, reset,
+confidence, risk) per credential plus a fleet summary.
+
+- Page: open from the Management Center (**OpenCode Go Usage Prediction**), or
+  `GET /v0/resource/plugins/opencode-go-cliproxyapi/prediction`.
+- Data route: `POST /v0/management/plugins/opencode-go-cliproxyapi/prediction`
+  (`{}` snapshot; `{"deadline":"RFC3339"}` adds a deadline capacity card;
+  `{"refresh":true,"key_id":"..."}` queues one in-budget re-sample). Page and
+  API reads never touch the upstream — sampling is the only traffic path,
+  bounded by the call budget.
+- The upstream reports no billing surface, so USD fleet aggregates (total
+  remaining dollars, fleet dollar curve, deadline dollar card) stay empty;
+  per-account window predictions and first-depletion tracking remain live.
+- Persistence default is per-provider namespaced:
+  `~/.cli-proxy-api/usage-predictor/opencode-go/usage-samples.ndjson`.
+
+```yaml
+predictor:
+  enabled: true            # default true
+  persistence: true        # default true
+  sample-interval: 10m     # >= 2m
+  budget-per-minute: 8     # 1..10 upstream calls/min, shared across keys
+  history: 168h            # >= 24h
+  horizon: 48h             # >= 1h, must not exceed history
+  data-dir: off            # off = memory-only; unset = auto path above
+  peer-plugins: []         # sibling plugin ids the page may aggregate
+```

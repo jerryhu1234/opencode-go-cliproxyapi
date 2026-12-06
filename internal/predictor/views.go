@@ -263,7 +263,7 @@ func isCredentialFallbackLabel(label string) bool {
 func buildAccountView(store *Store, keyID string, now time.Time, staleAfter time.Duration, src RateSource, accelerated map[string]bool) AccountView {
 	view := AccountView{KeyID: keyID, Label: store.Label(keyID)}
 	if view.Label == "" {
-		view.Label = "CommandCode credential " + shortDigest(keyID)
+		view.Label = "OpenCode Go credential " + shortDigest(keyID)
 	}
 	if t, ok := store.LastOK(keyID); ok {
 		view.UpdatedAt = FormatTimestamp(t)
