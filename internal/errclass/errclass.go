@@ -45,7 +45,12 @@ func (e *Error) Error() string {
 func FromStatus(status int, message string) *Error {
 	msg := Redact(message)
 	lowerMsg := strings.ToLower(msg)
-	quota := strings.Contains(lowerMsg, "quota")
+	quota := strings.Contains(lowerMsg, "quota") ||
+		strings.Contains(lowerMsg, "insufficient credits") ||
+		// Plan-window messages ("You've reached your weekly usage limit for
+		// your plan ... resets at <ISO>") are plan quotas, not generic rate
+		// limits.
+		strings.Contains(lowerMsg, "usage limit")
 	quotaClass := func(base Class) Class {
 		if quota {
 			return ClassQuota

@@ -43,6 +43,10 @@ func TestFromStatus(t *testing.T) {
 	}{
 		{"401 auth failure", 401, "bad key", ClassAuth, true},
 		{"401 quota text stays auth", 401, "quota exhausted for key", ClassAuth, true},
+		{"429 plan usage limit upgrades", 429, "You've reached your weekly usage limit for your plan", ClassQuota, true},
+		{"402 insufficient credits bills as quota", 402, "insufficient credits to continue", ClassQuota, true},
+		{"403 usage limit upgrades", 403, "usage limit reached", ClassQuota, true},
+		{"401 usage limit stays auth", 401, "usage limit reached", ClassAuth, true},
 		{"403 forbidden auth failure", 403, "no access", ClassAuth, true},
 		{"402 billing failure", 402, "payment required", ClassBilling, true},
 		{"404 invalid model", 404, "no such model", ClassInvalidModel, false},
