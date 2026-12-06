@@ -17,7 +17,7 @@ func TestQuotaRegistration(t *testing.T) {
 	m := NewManager(nil)
 	var registration registrationResult
 	decodeResult(t, registrationEnvelope(), &registration)
-	if !registration.Capabilities.QuotaProvider || registration.Capabilities.ManagementAPI {
+	if !registration.Capabilities.QuotaProvider || !registration.Capabilities.ManagementAPI {
 		t.Fatal("incorrect quota capabilities")
 	}
 	if registration.SchemaVersion != 6 {
@@ -28,7 +28,18 @@ func TestQuotaRegistration(t *testing.T) {
 	if len(desc.SupportedProviders) != 1 || desc.SupportedProviders[0] != ProviderID || desc.SupportsReset {
 		t.Fatal("incorrect description")
 	}
-	for _, method := range []string{pluginabi.MethodManagementRegister, pluginabi.MethodManagementHandle, pluginabi.MethodQuotaReset} {
+	var reg struct {
+		Routes    []struct{ Method, Path string } `json:"routes"`
+		Resources []struct{ Path, Menu, Description string } `json:"resources"`
+	}
+	decodeResult(t, mustHandle(t, m, pluginabi.MethodManagementRegister, []byte(`{}`)), &reg)
+	if len(reg.Routes) != 1 || reg.Routes[0].Method != "POST" || reg.Routes[0].Path != "/plugins/"+pluginName+"/quota-usage" {
+		t.Fatalf("management routes = %+v", reg.Routes)
+	}
+	if len(reg.Resources) != 1 || reg.Resources[0].Path != "/quota" {
+		t.Fatalf("management resources = %+v", reg.Resources)
+	}
+	for _, method := range []string{pluginabi.MethodQuotaReset} {
 		var env pluginabi.Envelope
 		json.Unmarshal(mustHandle(t, m, method, []byte(`{}`)), &env)
 		if env.OK {

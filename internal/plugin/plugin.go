@@ -153,6 +153,10 @@ func (m *Manager) HandleCall(method string, request []byte) (resp []byte, err er
 		return okEnvelope(result), nil
 	case pluginabi.MethodQuotaReset:
 		return ErrEnvelope("unsupported", "OpenCode Go does not support quota resets"), nil
+	case pluginabi.MethodManagementRegister:
+		return m.registerManagement(request)
+	case pluginabi.MethodManagementHandle:
+		return m.handleManagement(request)
 	case pluginabi.MethodExecutorIdentifier:
 		return okEnvelope(map[string]string{"identifier": ProviderID}), nil
 	case pluginabi.MethodExecutorCountTokens:
@@ -277,6 +281,7 @@ func registrationEnvelope() []byte {
 			ExecutorInputFormats:  formats,
 			ExecutorOutputFormats: formats,
 			QuotaProvider:         true,
+			ManagementAPI:         true,
 		},
 	})
 }
