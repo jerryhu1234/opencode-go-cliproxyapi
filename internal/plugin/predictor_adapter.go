@@ -96,11 +96,18 @@ func (m *Manager) fetchPredictorSnapshot(ctx context.Context, key string) (predi
 	m.mu.RLock()
 	baseURL, timeout := m.cfg.BaseURL, m.cfg.RequestTimeout
 	monthlyCap := m.cfg.Predictor.MonthlyCapUSD
+	label := ""
 	for _, k := range m.cfg.APIKeys {
-		if k.Value == key && k.MonthlyCapUSD > 0 {
-			monthlyCap = k.MonthlyCapUSD
-			break
+		if k.Value != key {
+			continue
 		}
+		if k.MonthlyCapUSD > 0 {
+			monthlyCap = k.MonthlyCapUSD
+		}
+		if k.Name != "" {
+			label = k.Name
+		}
+		break
 	}
 	m.mu.RUnlock()
 	if timeout <= 0 || timeout > 20*time.Second {
@@ -128,11 +135,15 @@ func (m *Manager) fetchPredictorSnapshot(ctx context.Context, key string) (predi
 	if resp.StatusCode != http.StatusOK {
 		return predictor.AccountSnapshot{}, fmt.Errorf("account request rejected (%d)", resp.StatusCode)
 	}
-	return usageToSnapshot(key, time.Now().UTC(), resp.Body, monthlyCap)
+	return usageToSnapshot(key, label, time.Now().UTC(), resp.Body, monthlyCap)
 }
 
 // usageToSnapshot maps the /usage body into an AccountSnapshot, keyed by
 // digest identity; undecodable or non-JSON bodies fail redacted.
+//
+// The label is the config `name` when the entry sets one (donor parity:
+// the donor recorded the resolved mailbox the same way), else the digest
+// placeholder — the store's label record then matches what the page shows.
 //
 // When a monthly cap resolves (>0), the monthly percent window synthesizes
 // an Included USD window (Remaining = remaining% × cap): OpenCode Go meters
@@ -143,8 +154,11 @@ func (m *Manager) fetchPredictorSnapshot(ctx context.Context, key string) (predi
 // no synthesis (display stays pct-only). This activates the engine's
 // donor-parity USD fleet aggregates; the pct windows still gate. Absent
 // monthly → no synthesis (absent beats fabricated).
-func usageToSnapshot(key string, at time.Time, body []byte, monthlyCapUSD float64) (predictor.AccountSnapshot, error) {
-	id, label := quotaIdentity(key)
+func usageToSnapshot(key, label string, at time.Time, body []byte, monthlyCapUSD float64) (predictor.AccountSnapshot, error) {
+	id, fallback := quotaIdentity(key)
+	if label == "" {
+		label = fallback
+	}
 	snap := predictor.AccountSnapshot{KeyID: id, Label: label, At: at, PurchasedUSD: -1}
 	var decoded struct {
 		Usage map[string]usageWindow `json:"usage"`

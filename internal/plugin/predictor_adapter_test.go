@@ -249,3 +249,27 @@ func TestFetchPredictorSnapshotPerKeyCap(t *testing.T) {
 		t.Fatalf("included = %+v, want global fallback (cap 40, remaining 30)", unknown.Included)
 	}
 }
+
+// TestFetchPredictorSnapshotUsesConfigName pins the label chain: the config
+// `name` reaches the snapshot (and through it the store's label record and
+// the page), the digest placeholder only for unnamed entries.
+func TestFetchPredictorSnapshotUsesConfigName(t *testing.T) {
+	m := adapterManager(t, usageResponder(`{"usage":{"rolling":{"percent":10}}}`, http.StatusOK, nil))
+	m.mu.Lock()
+	m.cfg.APIKeys = []config.APIKey{{Value: testKey, Name: "Personal"}, {Value: "k-two"}}
+	m.mu.Unlock()
+	snap, err := m.fetchPredictorSnapshot(context.Background(), testKey)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if snap.Label != "Personal" {
+		t.Fatalf("label = %q, want the config name", snap.Label)
+	}
+	other, err := m.fetchPredictorSnapshot(context.Background(), "k-two")
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if _, fallback := quotaIdentity("k-two"); other.Label != fallback {
+		t.Fatalf("label = %q, want the digest placeholder %q", other.Label, fallback)
+	}
+}
