@@ -246,6 +246,25 @@ func TestPredictorManagementReadsAreStoreOnly(t *testing.T) {
 	if n := predictorUpstreamFetches(f.calls); n != 0 {
 		t.Fatalf("management reads issued %d upstream calls, want 0", n)
 	}
+
+	// Donor TestPredictorLifecycle assertions restored: the enabled-engine
+	// snapshot shape and a known-key refresh through the route are accepted.
+	id, _ := quotaIdentity(testKey)
+	resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/prediction", []byte(`{}`))
+	var snap predictor.Response
+	if err := json.Unmarshal(resp.Body, &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Accounts) != 1 || snap.Accounts[0].KeyID != id {
+		t.Fatalf("accounts = %+v, want one card for %s", snap.Accounts, id)
+	}
+	if snap.ByType[predictorTypeKey].TotalAccounts != 1 {
+		t.Fatalf("fleet = %+v, want one tracked account", snap.ByType[predictorTypeKey])
+	}
+	if resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/prediction",
+		[]byte(`{"refresh":true,"key_id":"`+id+`"}`)); resp.StatusCode != 0 {
+		t.Fatalf("known-key refresh status = %d, want accepted", resp.StatusCode)
+	}
 }
 
 // TestPredictorManagementDeadlineValidation pins the 400 contract for a

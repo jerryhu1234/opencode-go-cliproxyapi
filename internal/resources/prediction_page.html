@@ -590,7 +590,7 @@ body { margin: 0; padding: 32px; color: var(--text-primary); background: var(--b
   function renderAccount(acc, firstDepletionSeconds) {
     const card = document.createElement("section"); card.className = "pred-card" + (acc.status === "exhausted" ? " is-dark" : "");
     const header = document.createElement("div"); header.className = "pred-card-header";
-    const badge = document.createElement("span"); badge.className = "credential-badge"; badge.textContent = "CC"; badge.setAttribute("aria-hidden", "true");
+    const badge = document.createElement("span"); badge.className = "credential-badge"; badge.textContent = "OG"; badge.setAttribute("aria-hidden", "true");
     const title = document.createElement("h2"); title.className = "credential-name"; title.textContent = acc.label || acc.key_id;
     header.append(badge, title);
     if (firstDepletionSeconds > 0) {

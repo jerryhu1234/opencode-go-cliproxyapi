@@ -198,7 +198,8 @@ confidence, risk) per credential plus a fleet summary.
 ```yaml
 predictor:
   enabled: true            # default true
-  persistence: true        # default true
+  persistence: true        # accepted for config compatibility; the effective
+                           # switch is data-dir (donor parity)
   sample-interval: 10m     # >= 2m
   budget-per-minute: 8     # 1..10 upstream calls/min, shared across keys
   history: 168h            # >= 24h
@@ -206,3 +207,7 @@ predictor:
   data-dir: off            # off = memory-only; unset = auto path above
   peer-plugins: []         # sibling plugin ids the page may aggregate
 ```
+
+`persistence` is parsed but not consumed (donor parity — the donor reads it
+in its own wiring but persistence is governed by `data-dir` in the shared
+engine). Set `data-dir: off` for memory-only operation.

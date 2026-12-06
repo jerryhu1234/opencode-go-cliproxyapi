@@ -161,7 +161,8 @@ func accountStateAt(in aggregateInput, until, now time.Time, epsZero float64) (u
 	return accountSnapshotState(wins, epsZero)
 }
 
-// pctGatesOpen reports whether every pct hard gate (rolling/weekly) holds
+// pctGatesOpen reports whether every pct hard gate (rolling/weekly/monthly)
+// holds
 // capacity at the current simulated rems.
 func pctGatesOpen(wins []simWindow, epsZero float64) bool {
 	for _, w := range wins {
