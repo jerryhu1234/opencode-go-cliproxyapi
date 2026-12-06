@@ -160,4 +160,15 @@ Discover support with `GET /v0/management/quota/providers`, then call
 These endpoints require the CLIProxyAPI management key. The normalized response contains
 `subscription.plan`, `groups[].buckets[].window`, `remainingFraction`, and `resetTime`.
 Missing windows are omitted. Invalid readings return an error, not an invented zero.
-Quota reset is unsupported. The old plugin quota route and resource page are removed.
+Quota reset is unsupported.
+
+### Plugin quota page
+
+The plugin also registers a management page with per-credential cards
+(rolling / weekly / monthly percent windows, fetched on demand against the
+configured keys). Open it from the CLIProxyAPI Management Center
+(**OpenCode Go Quota**), or at `GET /v0/resource/plugins/opencode-go-cliproxyapi/quota`;
+its data route is `POST /v0/management/plugins/opencode-go-cliproxyapi/quota-usage`
+(`{}` lists the cards cheaply, `{"key_id":"opencode-go-key-<hash>"}` refreshes
+one card). Card failures are shown as generic text; credentials never appear
+in the page or its errors.
