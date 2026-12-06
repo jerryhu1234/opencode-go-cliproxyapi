@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -224,5 +225,103 @@ func TestBridgeLogTimeout(t *testing.T) {
 		return hostOK(map[string]any{}), nil
 	}}).call).Log("warn", "m", nil); err != nil {
 		t.Fatalf("normal Log: %v", err)
+	}
+}
+
+// TestHostBridgeWithCallbackIDRoutesHTTPDo pins the request-scoped bridge: a
+// bridge opened via withHostCallbackID tags every host.http.do payload with
+// host_callback_id so the host routes callbacks through the RPC context that
+// opened it; the base bridge sends no such field.
+func TestHostBridgeWithCallbackIDRoutesHTTPDo(t *testing.T) {
+	f := &fakeCaller{responder: func(string, []byte) ([]byte, error) {
+		return hostOK(pluginapi.HTTPResponse{StatusCode: http.StatusOK}), nil
+	}}
+	base := NewHostBridge(f.call)
+	scoped := base.withHostCallbackID("cb-1")
+	if _, err := scoped.Do(context.Background(), pluginapi.HTTPRequest{Method: http.MethodGet, URL: "https://x.test/"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := base.Do(context.Background(), pluginapi.HTTPRequest{Method: http.MethodGet, URL: "https://x.test/"}); err != nil {
+		t.Fatal(err)
+	}
+	calls := f.callsOf(pluginabi.MethodHostHTTPDo)
+	if len(calls) != 2 {
+		t.Fatalf("host.http.do calls = %d, want 2", len(calls))
+	}
+	var wire map[string]any
+	if err := json.Unmarshal(calls[0].payload, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if wire["host_callback_id"] != "cb-1" {
+		t.Fatalf("scoped payload host_callback_id = %v, want cb-1", wire["host_callback_id"])
+	}
+	wire = map[string]any{}
+	if err := json.Unmarshal(calls[1].payload, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := wire["host_callback_id"]; present {
+		t.Fatalf("base payload carries host_callback_id: %s", calls[1].payload)
+	}
+}
+
+// TestHostBridgeWithCallbackIDSharesInFlight pins that a scoped bridge shares
+// the base bridge's in-flight accounting, so shutdown drains callbacks issued
+// through either of them.
+func TestHostBridgeWithCallbackIDSharesInFlight(t *testing.T) {
+	base := NewHostBridge(nil)
+	scoped := base.withHostCallbackID("x")
+	if scoped.inFlight != base.inFlight {
+		t.Fatal("scoped bridge must share the base in-flight group")
+	}
+	if scoped.call != nil {
+		t.Fatal("scoped bridge must share the base raw caller")
+	}
+}
+
+// TestHostBridgeWithCallbackIDNilSafe pins that a nil bridge stays nil under
+// scoping, so callers can guard on the result without a second nil check.
+func TestHostBridgeWithCallbackIDNilSafe(t *testing.T) {
+	var b *HostBridge
+	if b.withHostCallbackID("x") != nil {
+		t.Fatal("nil bridge must scope to nil")
+	}
+}
+
+// TestHostBridgeAuthGet pins host.auth.get: the persisted credential storage
+// for an exact auth index comes back as bytes, the request names the index
+// and the request-scoped host callback id, and failures are redacted — the
+// credential JSON must never surface in error text.
+func TestHostBridgeAuthGet(t *testing.T) {
+	f := &fakeCaller{responder: func(method string, payload []byte) ([]byte, error) {
+		if method != pluginabi.MethodHostAuthGet {
+			t.Fatalf("method = %s, want host.auth.get", method)
+		}
+		var req struct {
+			AuthIndex      string `json:"auth_index"`
+			HostCallbackID string `json:"host_callback_id"`
+		}
+		if json.Unmarshal(payload, &req) != nil || req.AuthIndex != "idx-7" || req.HostCallbackID != "cb-1" {
+			t.Fatalf("auth get request = %s", payload)
+		}
+		return hostOK(pluginapi.HostAuthGetResponse{AuthIndex: "idx-7", JSON: json.RawMessage(`{"api_key":"k"}`)}), nil
+	}}
+	b := NewHostBridge(f.call).withHostCallbackID("cb-1")
+	got, err := b.AuthGet(context.Background(), "idx-7")
+	if err != nil || string(got) != `{"api_key":"k"}` {
+		t.Fatalf("AuthGet = %q, %v", got, err)
+	}
+
+	fail := &fakeCaller{responder: func(string, []byte) ([]byte, error) {
+		return hostOK(pluginapi.HostAuthGetResponse{}), nil
+	}}
+	empty, err := NewHostBridge(fail.call).withHostCallbackID("cb-1").AuthGet(context.Background(), "idx-7")
+	if err == nil || !strings.Contains(err.Error(), "credential storage unavailable") || strings.Contains(err.Error(), "api_key") {
+		t.Fatalf("empty storage err = %v, %q", err, empty)
+	}
+	errHost := &fakeCaller{responder: func(string, []byte) ([]byte, error) {
+		return hostErr("failure", "host auth get rejected"), nil
+	}}
+	if _, err := NewHostBridge(errHost.call).withHostCallbackID("cb-1").AuthGet(context.Background(), "idx-7"); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("host-failure err = %v", err)
 	}
 }
