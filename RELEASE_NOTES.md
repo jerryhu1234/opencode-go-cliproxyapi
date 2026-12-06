@@ -1,5 +1,13 @@
 ## What's Changed
 
+### New Features
+
+- Port the quota credential chain and plan-window retry semantics from commandcode-go-cliproxyapi. Quota fetch now resolves the credential from host storage via `auth_index` (host.auth.get through the request-scoped host callback) when the provider request omits StorageJSON; persisted storage wins over caller-supplied attributes, and the attributes-only selection remains as a fallback. Plan-window 429 messages ("You've reached your weekly usage limit for your plan … resets at <ISO>") and "insufficient credits" now classify as quota exhaustion. When no `Retry-After` header is present, the message's absolute reset instant converts into the wire `retry_after_seconds` hint so the host conductor times the credential cooldown instead of default-backoff retrying a multi-day window: header wins, floored to positive ints, hour-capped like the header form, and an already-passed instant yields no hint.
+
+### Internal Changes
+
+- CLIProxyAPI SDK moved from v8.0.0 to v8.1.3 for the `RetryAfterSeconds` wire field; the negotiated plugin schema stays pinned at 6, unchanged from the previous release.
+
 ### Bug Fixes
 
 - Read context/output limits and modalities from the nested `limit` and `modalities` objects in the dynamic OpenCode Go `/models` catalog, so registered models carry them again. Flat fields remain a fallback; malformed or non-positive values are ignored with a diagnostic instead of failing discovery. Routing is unchanged.
