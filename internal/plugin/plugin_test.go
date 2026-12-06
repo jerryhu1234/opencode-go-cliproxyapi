@@ -426,8 +426,8 @@ func TestRegisterSuccessPublishesModels(t *testing.T) {
 	}
 	var reg registrationResult
 	decodeResult(t, resp, &reg)
-	if reg.SchemaVersion != pluginabi.SchemaVersion {
-		t.Fatalf("schema_version = %d, want %d", reg.SchemaVersion, pluginabi.SchemaVersion)
+	if reg.SchemaVersion != registeredSchemaVersion {
+		t.Fatalf("schema_version = %d, want %d", reg.SchemaVersion, registeredSchemaVersion)
 	}
 	if reg.Metadata.Name != "opencode-go-cliproxyapi" || reg.Metadata.Version != pluginVersion ||
 		len(reg.Metadata.ConfigFields) != 10 {
@@ -941,7 +941,7 @@ func TestRegisterSurvivesNilHostBridge(t *testing.T) {
 		t.Fatalf("registration must survive unavailable host client: %s", resp)
 	}
 	var reg registrationResult
-	if err := json.Unmarshal(env.Result, &reg); err != nil || reg.SchemaVersion != pluginabi.SchemaVersion {
+	if err := json.Unmarshal(env.Result, &reg); err != nil || reg.SchemaVersion != registeredSchemaVersion {
 		t.Fatalf("degraded registration malformed: %s", resp)
 	}
 }

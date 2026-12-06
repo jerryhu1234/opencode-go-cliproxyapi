@@ -165,7 +165,7 @@ func (m *Manager) HandleCall(method string, request []byte) (resp []byte, err er
 
 // lifecycleRequest mirrors rpcLifecycleRequest: config_yaml is base64.
 // The request's schema_version is decoded-and-ignored; registration echoes
-// pluginabi.SchemaVersion.
+// registeredSchemaVersion.
 type lifecycleRequest struct {
 	ConfigYAML []byte `json:"config_yaml"`
 }
@@ -242,10 +242,19 @@ func pluginConfigFields() []pluginapi.ConfigField {
 	}
 }
 
+// registeredSchemaVersion pins the RPC contract this plugin negotiates with
+// the host. It deliberately does NOT track pluginabi.SchemaVersion: from CPA
+// v8 the SDK constant jumped 6→10, and pinning here keeps the wire behaviour
+// frozen on the schema 6 contract the plugin was built and tested against
+// (the v8 host accepts plugin schema versions ≤ its own and degrades
+// gracefully). Bump only together with a deliberate re-verification of every
+// host↔plugin surface (registration, executor, auth parse, quota, streams).
+const registeredSchemaVersion uint32 = 6
+
 func registrationEnvelope() []byte {
 	formats := []string{"openai", "claude", "openai-response"}
 	return okEnvelope(registrationResult{
-		SchemaVersion: pluginabi.SchemaVersion,
+		SchemaVersion: registeredSchemaVersion,
 		Metadata: pluginapi.Metadata{
 			Name:             pluginName,
 			Version:          pluginVersion,

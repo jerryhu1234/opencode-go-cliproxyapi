@@ -20,6 +20,9 @@ func TestQuotaRegistration(t *testing.T) {
 	if !registration.Capabilities.QuotaProvider || registration.Capabilities.ManagementAPI {
 		t.Fatal("incorrect quota capabilities")
 	}
+	if registration.SchemaVersion != 6 {
+		t.Fatalf("schema version = %d, want pinned 6", registration.SchemaVersion)
+	}
 	var desc pluginapi.QuotaDescribeResponse
 	decodeResult(t, mustHandle(t, m, pluginabi.MethodQuotaDescribe, []byte(`{}`)), &desc)
 	if len(desc.SupportedProviders) != 1 || desc.SupportedProviders[0] != ProviderID || desc.SupportsReset {
