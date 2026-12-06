@@ -80,6 +80,9 @@ func (m *Manager) HandleManagement(ctx context.Context, req pluginapi.Management
 	if req.Method == http.MethodGet && req.Path == "/v0/resource/plugins/"+pluginName+"/quota" {
 		return pluginapi.ManagementResponse{Headers: http.Header{"Content-Type": []string{"text/html; charset=utf-8"}}, Body: []byte(resources.QuotaPage)}, nil
 	}
+	if req.Method == http.MethodPost && req.Path == "/v0/management/plugins/"+pluginName+"/prediction" {
+		return m.handlePredictorManagement(req)
+	}
 	if req.Method != http.MethodPost || req.Path != "/v0/management/plugins/"+pluginName+"/quota-usage" {
 		return pluginapi.ManagementResponse{StatusCode: http.StatusNotFound, Body: []byte(`{"error":"not found"}`)}, nil
 	}
@@ -151,6 +154,7 @@ func (m *Manager) registerManagement(request []byte) ([]byte, error) {
 			Path   string `json:"path"`
 		}{
 			{Method: "POST", Path: "/plugins/" + pluginName + "/quota-usage"},
+			{Method: "POST", Path: "/plugins/" + pluginName + "/prediction"},
 		},
 		Resources: []struct {
 			Path        string `json:"path"`
@@ -158,6 +162,7 @@ func (m *Manager) registerManagement(request []byte) ([]byte, error) {
 			Description string `json:"description"`
 		}{
 			{Path: "/quota", Menu: "OpenCode Go Quota", Description: "View OpenCode Go quota windows."},
+			{Path: "/prediction", Menu: "OpenCode Go Usage Prediction", Description: "View OpenCode Go usage predictions."},
 		},
 	}), nil
 }

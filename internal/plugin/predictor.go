@@ -7,8 +7,12 @@ package plugin
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
 	"os"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
 	"opencode-go-cliproxyapi/internal/config"
 	"opencode-go-cliproxyapi/internal/predictor"
@@ -90,5 +94,77 @@ func (m *Manager) stopPredictor() {
 		if !old.WaitStopped(predictorStopTimeout) {
 			m.predictorLog("warn", "predictor: engine did not stop within the budget", nil)
 		}
+	}
+}
+
+// predictorRequest is the body of POST .../prediction (donor plan §6):
+//   - {} → read-only snapshot (never an upstream call);
+//   - {"deadline":"RFC3339"} → adds the deadline evaluation card;
+//   - {"refresh":true,"key_id":"..."} → schedules one in-budget re-sample.
+type predictorRequest struct {
+	Deadline string `json:"deadline,omitempty"`
+	Refresh  bool   `json:"refresh,omitempty"`
+	KeyID    string `json:"key_id,omitempty"`
+}
+
+// predictorPeers returns the configured sibling plugin IDs (donor P3b),
+// self-excluded, served on /prediction responses so the page's cross-type
+// tab can fall back to an explicit list when plugin-list discovery fails.
+func (m *Manager) predictorPeers() []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	peers := make([]string, 0, len(m.cfg.Predictor.PeerPlugins))
+	for _, id := range m.cfg.Predictor.PeerPlugins {
+		if id != pluginName {
+			peers = append(peers, id)
+		}
+	}
+	if len(peers) == 0 {
+		return nil
+	}
+	return peers
+}
+
+// handlePredictorManagement serves POST /v0/management/plugins/<id>/prediction.
+func (m *Manager) handlePredictorManagement(req pluginapi.ManagementRequest) (pluginapi.ManagementResponse, error) {
+	var body predictorRequest
+	if len(req.Body) > 0 {
+		if err := json.Unmarshal(req.Body, &body); err != nil {
+			return pluginapi.ManagementResponse{StatusCode: http.StatusBadRequest, Body: []byte(`{"error":"invalid request"}`)}, nil
+		}
+	}
+	pred := m.currentPredictor()
+	if pred == nil {
+		return quotaJSON(withPeers(emptyPredictorResponse(time.Now().UTC()), m.predictorPeers()))
+	}
+	if body.Refresh {
+		if !pred.RequestRefresh(body.KeyID) {
+			return pluginapi.ManagementResponse{StatusCode: http.StatusNotFound, Body: []byte(`{"error":"unknown key"}`)}, nil
+		}
+	}
+	if body.Deadline != "" {
+		dl := parseRFC3339Time(body.Deadline)
+		if dl.IsZero() || !dl.After(time.Now()) {
+			return pluginapi.ManagementResponse{StatusCode: http.StatusBadRequest, Body: []byte(`{"error":"deadline must be a future RFC3339 timestamp"}`)}, nil
+		}
+		return quotaJSON(withPeers(pred.Snapshot(&dl), m.predictorPeers()))
+	}
+	return quotaJSON(withPeers(pred.Snapshot(nil), m.predictorPeers()))
+}
+
+// withPeers decorates a snapshot with the configured peer list (donor P3b).
+func withPeers(resp predictor.Response, peers []string) predictor.Response {
+	resp.Peers = peers
+	return resp
+}
+
+// emptyPredictorResponse is the disabled-engine shape: no accounts, the
+// opencode-go fleet present-but-zeroed so the page renders its empty state.
+func emptyPredictorResponse(now time.Time) predictor.Response {
+	return predictor.Response{
+		GeneratedAt: predictor.FormatTimestamp(now),
+		Persistence: &predictor.PersistStatus{State: predictor.PersistOff, Detail: "predictor disabled"},
+		Accounts:    []predictor.AccountView{},
+		ByType:      map[string]predictor.FleetView{predictorTypeKey: {Projection: []predictor.ProjectionPoint{}}},
 	}
 }

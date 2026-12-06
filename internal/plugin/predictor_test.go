@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,5 +181,122 @@ func TestPersistedSamplesCarryNoRawKey(t *testing.T) {
 	}
 	if strings.Contains(body, testKey) {
 		t.Fatal("raw key leaked into persistence")
+	}
+}
+
+// predictorUpstreamFetches counts /usage host calls in the recorded log.
+func predictorUpstreamFetches(calls []capturedCall) int {
+	n := 0
+	for _, c := range calls {
+		var wire map[string]any
+		if json.Unmarshal(c.payload, &wire) != nil {
+			continue
+		}
+		if url, ok := wire["url"].(string); ok && strings.Contains(url, "/usage") {
+			n++
+		}
+	}
+	return n
+}
+
+// TestPredictorManagementWithoutEngine pins the disabled shape: no accounts,
+// the opencode-go fleet present-but-zeroed, persistence says off (D10).
+func TestPredictorManagementWithoutEngine(t *testing.T) {
+	m := NewManager(nil)
+	resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/prediction", []byte(`{}`))
+	var got predictor.Response
+	if err := json.Unmarshal(resp.Body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Accounts) != 0 {
+		t.Fatalf("accounts = %+v", got.Accounts)
+	}
+	fleet, ok := got.ByType[predictorTypeKey]
+	if !ok || fleet.TotalAccounts != 0 || fleet.Risk != "" {
+		t.Fatalf("fleet = %+v", fleet)
+	}
+	if got.Persistence == nil || got.Persistence.State != predictor.PersistOff {
+		t.Fatalf("persistence = %+v, want off for the disabled engine", got.Persistence)
+	}
+}
+
+// TestPredictorManagementReadsAreStoreOnly pins the hermetic guarantee:
+// snapshot, deadline and refresh-unknown-key reads issue ZERO upstream
+// calls — sampling is the only traffic path.
+func TestPredictorManagementReadsAreStoreOnly(t *testing.T) {
+	f := &fakeCaller{}
+	m := NewManager(NewHostBridge(f.call))
+	t.Cleanup(func() { _, _ = m.HandleCall("plugin.shutdown", nil) })
+	if _, err := m.HandleCall(pluginabi.MethodPluginRegister, lifecycleRequestBody(testValidYAML+"predictor:\n  data-dir: off\n")); err != nil {
+		t.Fatal(err)
+	}
+	if n := predictorUpstreamFetches(f.calls); n != 0 {
+		t.Fatalf("upstream calls before reads = %d", n)
+	}
+	if resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/prediction", []byte(`{}`)); resp.StatusCode != 0 {
+		t.Fatalf("snapshot status = %d", resp.StatusCode)
+	}
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/prediction", []byte(`{"deadline":"`+future+`"}`)); resp.StatusCode != 0 {
+		t.Fatalf("deadline snapshot status = %d", resp.StatusCode)
+	}
+	if resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/prediction", []byte(`{"refresh":true,"key_id":"opencode-go-key-unknown"}`)); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown-key refresh status = %d, want 404", resp.StatusCode)
+	}
+	if n := predictorUpstreamFetches(f.calls); n != 0 {
+		t.Fatalf("management reads issued %d upstream calls, want 0", n)
+	}
+}
+
+// TestPredictorManagementDeadlineValidation pins the 400 contract for a
+// past or garbage deadline. The disabled engine short-circuits to the empty
+// response (donor parity), so the checks run against an enabled engine.
+func TestPredictorManagementDeadlineValidation(t *testing.T) {
+	m := adapterManager(t, usageResponder(`{"usage":{}}`, 200, nil))
+	past := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	for _, body := range []string{
+		`{"deadline":"` + past + `"}`,
+		`{"deadline":"not-a-time"}`,
+		`{"deadline":""}{"x":1}`,
+	} {
+		if resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/prediction", []byte(body)); resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("body %s: status = %d, want 400", body, resp.StatusCode)
+		}
+	}
+}
+
+// TestPredictorManagementUnknownPath keeps the 404 fallback without leaks.
+func TestPredictorManagementUnknownPath(t *testing.T) {
+	m := NewManager(nil)
+	resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/no-such-route", nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
+// TestPredictorPeersDecorated pins the P3b contract: configured
+// peer-plugins reach /prediction responses trimmed, deduped and
+// self-excluded.
+func TestPredictorPeersDecorated(t *testing.T) {
+	m := NewManager(nil)
+	yamlBytes := lifecycleRequestBody(testValidYAML +
+		"predictor:\n" +
+		"  data-dir: off\n" +
+		"  peer-plugins:\n" +
+		"    - \" ollama-cliproxyapi \"\n" +
+		"    - " + pluginName + "\n" +
+		"    - " + pluginName + "\n")
+	if _, err := m.HandleCall(pluginabi.MethodPluginRegister, yamlBytes); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = m.HandleCall(pluginabi.MethodPluginShutdown, []byte(`{}`)) }()
+
+	resp := managementHandle(t, m, http.MethodPost, "/v0/management/plugins/"+pluginName+"/prediction", []byte(`{}`))
+	var got predictor.Response
+	if err := json.Unmarshal(resp.Body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Peers) != 1 || got.Peers[0] != "ollama-cliproxyapi" {
+		t.Fatalf("peers = %+v, want only the deduped, self-excluded sibling", got.Peers)
 	}
 }

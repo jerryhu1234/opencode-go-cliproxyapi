@@ -33,10 +33,11 @@ func TestQuotaRegistration(t *testing.T) {
 		Resources []struct{ Path, Menu, Description string } `json:"resources"`
 	}
 	decodeResult(t, mustHandle(t, m, pluginabi.MethodManagementRegister, []byte(`{}`)), &reg)
-	if len(reg.Routes) != 1 || reg.Routes[0].Method != "POST" || reg.Routes[0].Path != "/plugins/"+pluginName+"/quota-usage" {
+	if len(reg.Routes) != 2 || reg.Routes[0].Method != "POST" || reg.Routes[0].Path != "/plugins/"+pluginName+"/quota-usage" ||
+		reg.Routes[1].Method != "POST" || reg.Routes[1].Path != "/plugins/"+pluginName+"/prediction" {
 		t.Fatalf("management routes = %+v", reg.Routes)
 	}
-	if len(reg.Resources) != 1 || reg.Resources[0].Path != "/quota" {
+	if len(reg.Resources) != 2 || reg.Resources[0].Path != "/quota" || reg.Resources[1].Path != "/prediction" {
 		t.Fatalf("management resources = %+v", reg.Resources)
 	}
 	for _, method := range []string{pluginabi.MethodQuotaReset} {
