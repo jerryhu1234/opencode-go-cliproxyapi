@@ -615,7 +615,17 @@ body { margin: 0; padding: 32px; color: var(--text-primary); background: var(--b
       const p = document.createElement("div"); p.className = "pred-muted"; p.textContent = t("no-window-yet");
       card.appendChild(p);
     } else {
-      acc.windows.forEach(win => card.appendChild(renderWindow(win)));
+      const hasMonthly = (acc.windows || []).some(w => w.name === "monthly");
+      acc.windows.forEach(win => {
+        // A receiver-synthesized "included" window is the USD mirror of the
+        // monthly percent window (monthly-cap-usd), never an independent
+        // reading — showing both would duplicate one budget. A peer's
+        // "included" (a sibling without a monthly window) is real data and
+        // still renders. The series keeps feeding the fleet aggregates
+        // through the API either way.
+        if (win.name === "included" && hasMonthly) return;
+        card.appendChild(renderWindow(win));
+      });
     }
     const actions = document.createElement("div"); actions.className = "deadline-row";
     const btn = document.createElement("button"); btn.className = "pred-btn"; btn.textContent = t("resample");
