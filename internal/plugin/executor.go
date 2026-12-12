@@ -136,15 +136,25 @@ func (m *Manager) handleExecute(request []byte) ([]byte, error) {
 }
 
 func buildUpstreamRequest(route catalog.Route, upstreamModel, sourceFormat string, sourceBody []byte, ts *pluginapi.ThinkingSupport, tools ...*shared.ResponseTools) ([]byte, *errclass.Error) {
+	var built []byte
+	var eErr *errclass.Error
 	switch route {
 	case catalog.RouteChatCompletions:
-		return chatcompletions.BuildRequest(upstreamModel, sourceFormat, sourceBody, ts, tools...)
+		built, eErr = chatcompletions.BuildRequest(upstreamModel, sourceFormat, sourceBody, ts, tools...)
+		if eErr != nil {
+			return nil, eErr
+		}
+		// Final semantic barrier before sending: strict upstreams reject
+		// tool content that is not a plain string.
+		built = applyChatToolContentNormalization(route, built)
 	case catalog.RouteMessages:
-		return messages.BuildRequest(upstreamModel, sourceFormat, sourceBody, ts, tools...)
+		built, eErr = messages.BuildRequest(upstreamModel, sourceFormat, sourceBody, ts, tools...)
 	case catalog.RouteResponses:
-		return responses.BuildRequest(upstreamModel, sourceFormat, sourceBody, ts, tools...)
+		built, eErr = responses.BuildRequest(upstreamModel, sourceFormat, sourceBody, ts, tools...)
+	default:
+		return nil, errclass.Translation("unsupported route")
 	}
-	return nil, errclass.Translation("unsupported route")
+	return built, eErr
 }
 
 func upstreamAuthHeaders(route catalog.Route, key, sessionID string) http.Header {
