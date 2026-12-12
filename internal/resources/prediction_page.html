@@ -195,7 +195,7 @@ body { margin: 0; padding: 32px; color: var(--text-primary); background: var(--b
       "auth-unsupported-format": "Management Center credentials use a newer storage format. Reload the Management Center and try again.",
       "auth-decode-invalid": "Management Center credentials could not be decoded. Reload the Management Center and try again.",
       "auth-key-missing": "Management Center storage is present, but it does not contain a management key. Sign in again and try again.",
-      "win-rolling": "5-hour window", "win-weekly": "Weekly window", "win-monthly": "Monthly window", "win-included": "Monthly credits",
+      "win-rolling": "5-hour window", "win-weekly": "Weekly window", "win-monthly": "Monthly window",
       "state-exhausts-in": "exhausts in", "state-resets-first": "resets first", "state-exhausted": "exhausted", "state-stable": "stable", "state-no-data": "no data", "state-none": "none",
       "unit-remaining": " left",
       "usd-mirror": "· {m} of {c} assumed",
@@ -258,7 +258,7 @@ body { margin: 0; padding: 32px; color: var(--text-primary); background: var(--b
       "auth-unsupported-format": "管理中心凭据使用了更新的存储格式。请刷新管理中心后重试。",
       "auth-decode-invalid": "管理中心凭据解码失败。请刷新管理中心后重试。",
       "auth-key-missing": "管理中心存储存在,但其中没有管理密钥。请重新登录后重试。",
-      "win-rolling": "5 小时窗口", "win-weekly": "每周窗口", "win-monthly": "每月窗口", "win-included": "月度额度",
+      "win-rolling": "5 小时窗口", "win-weekly": "每周窗口", "win-monthly": "每月窗口",
       "state-exhausts-in": "将耗尽", "state-resets-first": "重置在前", "state-exhausted": "已耗尽", "state-stable": "稳定", "state-no-data": "暂无数据", "state-none": "未使用",
       "unit-remaining": " 剩余",
       "usd-mirror": "· 约 {m} / {c}",
@@ -565,11 +565,10 @@ body { margin: 0; padding: 32px; color: var(--text-primary); background: var(--b
     const remaining = document.createElement("span"); remaining.className = "pred-row-remaining";
     const rest = win.unit === "pct" ? Math.round(win.remaining) + "%" : fmtMoney(win.remaining) + (win.cap ? " / " + fmtMoney(win.cap) : "");
     remaining.textContent = rest + t("unit-remaining");
-    // When the monthly card is backed by a synthesized included (USD)
-    // window, show the assumed dollar amount next to the percent — the
-    // monthly budget drains through all three windows, so dollars make the
-    // percent legible. The included card renders alongside with the full
-    // dollar view.
+    // When the monthly row shows percent, the assumed dollar amount rides
+    // beside it — the monthly budget drains through all three windows, so
+    // dollars make the percent legible. The included row no longer renders
+    // (it would duplicate these numbers), but this remains its data source.
     if (win.unit === "pct" && win.name === "monthly" && usdMirror) {
       const cap = usdMirror.cap ? fmtMoney(usdMirror.cap) : "";
       remaining.textContent += " " + tf("usd-mirror", {m: fmtMoney(usdMirror.remaining), c: cap});
@@ -626,8 +625,13 @@ body { margin: 0; padding: 32px; color: var(--text-primary); background: var(--b
       const p = document.createElement("div"); p.className = "pred-muted"; p.textContent = t("no-window-yet");
       card.appendChild(p);
     } else {
+      // The monthly budget is the card's primary view, so it leads the
+      // window list. The synthesized included (USD) row duplicates the
+      // dollar numbers the monthly mirror already shows, so it never
+      // renders — but it stays the mirror source for the monthly row.
       const included = (acc.windows || []).find(w => w.name === "included");
-      acc.windows.forEach(win => {
+      const metered = (acc.windows || []).filter(w => w.name !== "included");
+      metered.filter(w => w.name === "monthly").concat(metered.filter(w => w.name !== "monthly")).forEach(win => {
         card.appendChild(renderWindow(win, win.name === "monthly" ? included : null));
       });
     }
